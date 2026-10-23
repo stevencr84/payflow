@@ -1,0 +1,119 @@
+{
+  "info": {
+    "name": "Payflow",
+    "description": "Sample requests for the Payflow gateway. Start the API with API_KEYS=sk_demo:merchant_demo and ACQUIRER_WEBHOOK_SECRET=whsec_demo_0123456789, import the Payflow - Local environment, then run the requests in order: Create payment stores the payment id that Get, Refund and the manual webhook use.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{apiKey}}", "type": "string" }]
+  },
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "GET",
+        "header": [],
+        "url": { "raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"] }
+      }
+    },
+    {
+      "name": "Create payment (approved card)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('202 Accepted', () => pm.response.to.have.status(202));",
+              "const body = pm.response.json();",
+              "pm.test('returns a payment id', () => pm.expect(body.id).to.be.a('string'));",
+              "pm.environment.set('paymentId', body.id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amountMinor\": 2500,\n  \"currency\": \"GBP\",\n  \"card\": {\n    \"number\": \"4242424242424242\",\n    \"expiryMonth\": 12,\n    \"expiryYear\": 2030,\n    \"cvc\": \"123\",\n    \"holderName\": \"Ada Lovelace\"\n  }\n}"
+        },
+        "url": { "raw": "{{baseUrl}}/v1/payments", "host": ["{{baseUrl}}"], "path": ["v1", "payments"] },
+        "description": "Test cards: 4242424242424242 approved, 4000000000000002 declined, 4000000000000119 timeout then approved, 4000000000000507 502 Bad Gateway. Sending the same Idempotency-Key twice replays the stored response."
+      }
+    },
+    {
+      "name": "Get payment",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/v1/payments/{{paymentId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "payments", "{{paymentId}}"]
+        },
+        "description": "Run a moment after creating the payment: status moves from processing to authorized once the acquirer webhook arrives (about 250ms by default)."
+      }
+    },
+    {
+      "name": "Refund payment",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"amountMinor\": 500\n}" },
+        "url": {
+          "raw": "{{baseUrl}}/v1/payments/{{paymentId}}/refunds",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "payments", "{{paymentId}}", "refunds"]
+        },
+        "description": "Partial refunds are allowed up to the captured amount. The payment must be authorized."
+      }
+    },
+    {
+      "name": "Acquirer webhook (manual, signed)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const payload = JSON.stringify({",
+              "  eventId: 'evt_' + pm.variables.replaceIn('{{$guid}}'),",
+              "  type: 'authorization.approved',",
+              "  paymentReference: pm.environment.get('paymentId'),",
+              "  acquirerReference: 'acq_manual_1',",
+              "  occurredAt: new Date().toISOString()",
+              "});",
+              "pm.variables.set('webhookBody', payload);",
+              "pm.variables.set('webhookSignature', CryptoJS.HmacSHA256(payload, pm.environment.get('webhookSecret')).toString());"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "x-acquirer-signature", "value": "{{webhookSignature}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{{webhookBody}}" },
+        "url": {
+          "raw": "{{baseUrl}}/v1/webhooks/acquirer",
+          "host": ["{{baseUrl}}"],
+          "path": ["v1", "webhooks", "acquirer"]
+        },
+        "description": "The simulator already delivers webhooks itself, so this is mainly for trying the endpoint by hand. A duplicate delivery for an already-settled payment is acknowledged and ignored. The pre-request script signs the exact body with HMAC-SHA256 using the webhookSecret variable. For a decline, change type to authorization.declined and add a declineReason."
+      }
+    }
+  ]
+}
