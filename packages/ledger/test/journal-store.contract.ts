@@ -21,6 +21,15 @@ export const describeJournalStoreContract = (name: string, createStore: () => Jo
       await expect(store.transactionsForPayment('pay_1')).resolves.toHaveLength(1);
     });
 
+    it('appends exactly once when the same transaction is posted concurrently', async () => {
+      const store = createStore();
+
+      const results = await Promise.all(Array.from({ length: 10 }, () => store.append(capture)));
+
+      expect(results.filter((result) => result === 'appended')).toHaveLength(1);
+      await expect(store.transactionsForPayment('pay_1')).resolves.toHaveLength(1);
+    });
+
     it('returns entries filtered by account and currency', async () => {
       const store = createStore();
       await store.append(capture);
