@@ -18,7 +18,8 @@ const SCHEMA = `
     card_expiry_year      INTEGER NOT NULL,
     card_holder_name      TEXT NOT NULL,
     created_at            TEXT NOT NULL,
-    updated_at            TEXT NOT NULL
+    updated_at            TEXT NOT NULL,
+    version               INTEGER NOT NULL CHECK (version > 0)
   ) STRICT;
 
   CREATE INDEX IF NOT EXISTS payments_merchant_id ON payments (merchant_id);

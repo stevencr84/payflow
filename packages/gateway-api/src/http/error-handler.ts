@@ -1,7 +1,7 @@
 import { DomainError } from '@payflow/domain';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
-import { PaymentNotFoundError } from '../application/errors.js';
+import { PaymentNotFoundError, PaymentVersionConflictError } from '../application/errors.js';
 import { HttpError } from './http-error.js';
 
 export interface ErrorBody {
@@ -42,6 +42,12 @@ export const toErrorResponse = (error: unknown): ErrorResponse => {
   }
   if (error instanceof PaymentNotFoundError) {
     return { statusCode: 404, body: { error: { code: 'payment_not_found', message: error.message } } };
+  }
+  if (error instanceof PaymentVersionConflictError) {
+    return {
+      statusCode: 409,
+      body: { error: { code: 'payment_modified_concurrently', message: error.message } },
+    };
   }
   if (error instanceof HttpError) {
     return { statusCode: error.statusCode, body: { error: { code: error.code, message: error.message } } };

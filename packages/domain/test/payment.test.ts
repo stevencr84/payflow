@@ -183,6 +183,17 @@ describe('Payment', () => {
     });
   });
 
+  it('starts unversioned and only advances its version when persisted', () => {
+    const payment = authorizedPayment();
+    expect(payment.version).toBe(0);
+
+    payment.markPersisted();
+    payment.markPersisted();
+
+    expect(payment.version).toBe(2);
+    expect(Payment.rehydrate(payment.toSnapshot()).version).toBe(2);
+  });
+
   it('round-trips through a snapshot', () => {
     const original = authorizedPayment();
     const restored = Payment.rehydrate(original.toSnapshot());

@@ -1,4 +1,5 @@
 import { Payment, type PaymentSnapshot } from '@payflow/domain';
+import { PaymentVersionConflictError } from '../../application/errors.js';
 import type { PaymentRepository } from '../../application/ports.js';
 
 export class InMemoryPaymentRepository implements PaymentRepository {
@@ -10,6 +11,11 @@ export class InMemoryPaymentRepository implements PaymentRepository {
   }
 
   save(payment: Payment): Promise<void> {
+    const storedVersion = this.snapshots.get(payment.id)?.version ?? 0;
+    if (storedVersion !== payment.version) {
+      return Promise.reject(new PaymentVersionConflictError(payment.id));
+    }
+    payment.markPersisted();
     this.snapshots.set(payment.id, payment.toSnapshot());
     return Promise.resolve();
   }

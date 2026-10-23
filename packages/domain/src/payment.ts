@@ -39,6 +39,7 @@ export interface PaymentSnapshot {
   readonly statusReason: string | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
+  readonly version: number;
 }
 
 export interface InitiatePaymentParams {
@@ -73,6 +74,7 @@ export class Payment {
       statusReason: null,
       createdAt: now,
       updatedAt: now,
+      version: 0,
     });
     payment.record({ type: 'payment.initiated', amount, occurredAt: now });
     return payment;
@@ -92,6 +94,10 @@ export class Payment {
 
   get status(): PaymentStatus {
     return this.state.status;
+  }
+
+  get version(): number {
+    return this.state.version;
   }
 
   get isAwaitingAcquirerOutcome(): boolean {
@@ -151,6 +157,11 @@ export class Payment {
       totalRefunded: refundedAmount,
       occurredAt: now,
     });
+  }
+
+  /** Called by a repository once a save guarded by {@link Payment.version} succeeded. */
+  markPersisted(): void {
+    this.state = { ...this.state, version: this.state.version + 1 };
   }
 
   pullEvents(): readonly PaymentEvent[] {

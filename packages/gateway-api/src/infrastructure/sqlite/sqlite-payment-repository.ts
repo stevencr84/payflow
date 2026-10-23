@@ -1,4 +1,5 @@
 import { CARD_BRANDS, Money, PAYMENT_STATUSES, Payment, parseCurrency } from '@payflow/domain';
+import { PaymentVersionConflictError } from '../../application/errors.js';
 import type { PaymentRepository } from '../../application/ports.js';
 import type { SqliteDatabase } from './database.js';
 
@@ -18,6 +19,7 @@ interface PaymentRow {
   card_holder_name: string;
   created_at: string;
   updated_at: string;
+  version: number;
 }
 
 const parseEnum = <T extends string>(allowed: readonly T[], value: string, column: string): T => {
@@ -45,6 +47,7 @@ const toRow = (payment: Payment): PaymentRow => {
     card_holder_name: snapshot.card.holderName,
     created_at: snapshot.createdAt.toISOString(),
     updated_at: snapshot.updatedAt.toISOString(),
+    version: snapshot.version,
   };
 };
 
@@ -67,31 +70,38 @@ const fromRow = (row: PaymentRow): Payment => {
     },
     createdAt: new Date(row.created_at),
     updatedAt: new Date(row.updated_at),
+    version: row.version,
   });
 };
 
 export class SqlitePaymentRepository implements PaymentRepository {
   private readonly selectById;
-  private readonly upsert;
+  private readonly insertIfAbsent;
+  private readonly updateIfVersionMatches;
 
   constructor(db: SqliteDatabase) {
     this.selectById = db.prepare<[string], PaymentRow>('SELECT * FROM payments WHERE id = ?');
-    this.upsert = db.prepare<[PaymentRow]>(`
+    this.insertIfAbsent = db.prepare<[PaymentRow]>(`
       INSERT INTO payments (
         id, merchant_id, amount_minor, currency, refunded_amount_minor, status, status_reason,
         acquirer_reference, card_brand, card_last4, card_expiry_month, card_expiry_year,
-        card_holder_name, created_at, updated_at
+        card_holder_name, created_at, updated_at, version
       ) VALUES (
         @id, @merchant_id, @amount_minor, @currency, @refunded_amount_minor, @status, @status_reason,
         @acquirer_reference, @card_brand, @card_last4, @card_expiry_month, @card_expiry_year,
-        @card_holder_name, @created_at, @updated_at
+        @card_holder_name, @created_at, @updated_at, @version + 1
       )
-      ON CONFLICT (id) DO UPDATE SET
-        refunded_amount_minor = excluded.refunded_amount_minor,
-        status                = excluded.status,
-        status_reason         = excluded.status_reason,
-        acquirer_reference    = excluded.acquirer_reference,
-        updated_at            = excluded.updated_at
+      ON CONFLICT (id) DO NOTHING
+    `);
+    this.updateIfVersionMatches = db.prepare<[PaymentRow]>(`
+      UPDATE payments SET
+        refunded_amount_minor = @refunded_amount_minor,
+        status                = @status,
+        status_reason         = @status_reason,
+        acquirer_reference    = @acquirer_reference,
+        updated_at            = @updated_at,
+        version               = @version + 1
+      WHERE id = @id AND version = @version
     `);
   }
 
@@ -101,7 +111,12 @@ export class SqlitePaymentRepository implements PaymentRepository {
   }
 
   save(payment: Payment): Promise<void> {
-    this.upsert.run(toRow(payment));
+    const row = toRow(payment);
+    const statement = payment.version === 0 ? this.insertIfAbsent : this.updateIfVersionMatches;
+    if (statement.run(row).changes === 0) {
+      return Promise.reject(new PaymentVersionConflictError(payment.id));
+    }
+    payment.markPersisted();
     return Promise.resolve();
   }
 }
