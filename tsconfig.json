@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@payflow/domain": ["./packages/domain/src/index.ts"],
+      "@payflow/ledger": ["./packages/ledger/src/index.ts"],
+      "@payflow/acquirer-simulator": ["./packages/acquirer-simulator/src/index.ts"]
+    }
+  },
+  "include": ["packages/*/src", "packages/*/test", "test", "*.ts"]
+}
