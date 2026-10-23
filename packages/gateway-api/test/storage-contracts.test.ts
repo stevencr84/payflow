@@ -1,6 +1,7 @@
 import { Money } from '@payflow/domain';
 import { describe, expect, it } from 'vitest';
 import { describeJournalStoreContract } from '../../ledger/test/journal-store.contract.js';
+import { PaymentVersionConflictError } from '../src/application/errors.js';
 import type { PaymentRepository } from '../src/application/ports.js';
 import type { IdempotencyRecord, IdempotencyStore } from '../src/http/idempotency/idempotency-store.js';
 import { InMemoryIdempotencyStore } from '../src/infrastructure/in-memory/in-memory-idempotency-store.js';
@@ -53,6 +54,44 @@ const describePaymentRepositoryContract = (name: string, create: () => PaymentRe
 
       await expect(repository.findById(payment.id)).resolves.toMatchObject({ status: 'initiated' });
     });
+
+    it('advances the version on every successful save', async () => {
+      const repository = create();
+      const payment = samplePayment();
+
+      await repository.save(payment);
+      payment.markSubmitted(NOW);
+      await repository.save(payment);
+
+      expect(payment.version).toBe(2);
+      await expect(repository.findById(payment.id)).resolves.toMatchObject({ version: 2 });
+    });
+
+    it('rejects a save decided on a stale version and keeps the winning state', async () => {
+      const repository = create();
+      await repository.save(samplePayment());
+      const winner = await repository.findById('pay_1');
+      const loser = await repository.findById('pay_1');
+      if (!winner || !loser) {
+        throw new Error('Expected the saved payment to load');
+      }
+
+      winner.markSubmitted(NOW);
+      await repository.save(winner);
+      loser.markSubmitted(LATER);
+
+      await expect(repository.save(loser)).rejects.toBeInstanceOf(PaymentVersionConflictError);
+      expect(loser.version).toBe(1);
+      const stored = await repository.findById('pay_1');
+      expect(stored?.toSnapshot()).toMatchObject({ version: 2, updatedAt: NOW });
+    });
+
+    it('rejects inserting a new payment whose id is already taken', async () => {
+      const repository = create();
+      await repository.save(samplePayment());
+
+      await expect(repository.save(samplePayment())).rejects.toBeInstanceOf(PaymentVersionConflictError);
+    });
   });
 };
 
@@ -67,31 +106,45 @@ const record = (overrides: Partial<IdempotencyRecord> = {}): IdempotencyRecord =
 
 const describeIdempotencyStoreContract = (name: string, create: () => IdempotencyStore): void => {
   describe(`${name} (IdempotencyStore contract)`, () => {
-    it('stores in-progress and completed records', async () => {
+    it('claims a free key and returns the existing record once it is taken', async () => {
       const store = create();
 
-      await store.save(record());
-      await expect(store.find('merchant_a', 'key_1')).resolves.toEqual(record());
+      await expect(store.claim(record())).resolves.toBeNull();
+      await expect(store.claim(record({ requestFingerprint: 'other' }))).resolves.toEqual(record());
+    });
+
+    it('stores completed responses', async () => {
+      const store = create();
+      await store.claim(record());
 
       const completed = record({ response: { statusCode: 202, body: '{"ok":true}' } });
       await store.save(completed);
-      await expect(store.find('merchant_a', 'key_1')).resolves.toEqual(completed);
+
+      await expect(store.claim(record())).resolves.toEqual(completed);
     });
 
     it('scopes keys per merchant', async () => {
       const store = create();
-      await store.save(record());
+      await store.claim(record());
 
-      await expect(store.find('merchant_b', 'key_1')).resolves.toBeNull();
+      await expect(store.claim(record({ merchantId: 'merchant_b' }))).resolves.toBeNull();
     });
 
-    it('deletes records', async () => {
+    it('frees deleted keys to be claimed again', async () => {
       const store = create();
-      await store.save(record());
+      await store.claim(record());
 
       await store.delete('merchant_a', 'key_1');
 
-      await expect(store.find('merchant_a', 'key_1')).resolves.toBeNull();
+      await expect(store.claim(record())).resolves.toBeNull();
+    });
+
+    it('lets exactly one of many concurrent claims win', async () => {
+      const store = create();
+
+      const results = await Promise.all(Array.from({ length: 10 }, () => store.claim(record())));
+
+      expect(results.filter((existing) => existing === null)).toHaveLength(1);
     });
   });
 };

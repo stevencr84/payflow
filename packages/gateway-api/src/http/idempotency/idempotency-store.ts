@@ -13,7 +13,11 @@ export interface IdempotencyRecord {
 }
 
 export interface IdempotencyStore {
-  find(merchantId: string, key: string): Promise<IdempotencyRecord | null>;
+  /**
+   * Atomically inserts `record` unless one already exists for (merchantId, key).
+   * Returns the existing record when the key is taken, or `null` when this call claimed it.
+   */
+  claim(record: IdempotencyRecord): Promise<IdempotencyRecord | null>;
   /** Inserts or overwrites the record for (merchantId, key). */
   save(record: IdempotencyRecord): Promise<void>;
   delete(merchantId: string, key: string): Promise<void>;

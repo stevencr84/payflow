@@ -1,14 +1,34 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PaymentVersionConflictError } from '../src/application/errors.js';
 import { handleError } from '../src/http/error-handler.js';
 import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENT_REPLAY_HEADER,
   createIdempotencyHooks,
 } from '../src/http/idempotency/idempotency-hooks.js';
-import type { IdempotencyStore } from '../src/http/idempotency/idempotency-store.js';
+import type { IdempotencyRecord, IdempotencyStore } from '../src/http/idempotency/idempotency-store.js';
 import { InMemoryIdempotencyStore } from '../src/infrastructure/in-memory/in-memory-idempotency-store.js';
 import { fixedClock } from './support/fixtures.js';
+
+/** Delays claim results so that concurrent requests all reach the store before any proceeds. */
+class SlowClaimStore implements IdempotencyStore {
+  constructor(private readonly inner: IdempotencyStore) {}
+
+  async claim(record: IdempotencyRecord): Promise<IdempotencyRecord | null> {
+    const existing = await this.inner.claim(record);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return existing;
+  }
+
+  save(record: IdempotencyRecord): Promise<void> {
+    return this.inner.save(record);
+  }
+
+  delete(merchantId: string, key: string): Promise<void> {
+    return this.inner.delete(merchantId, key);
+  }
+}
 
 const buildApp = (store: IdempotencyStore, handler: (body: unknown) => unknown) => {
   const app = Fastify();
@@ -130,6 +150,24 @@ describe('idempotency hooks', () => {
     expect(handler).toHaveBeenCalledTimes(2);
   });
 
+  it('releases the key after a concurrent payment modification so the client can retry', async () => {
+    const handler = vi
+      .fn<() => unknown>()
+      .mockImplementationOnce(() => {
+        throw new PaymentVersionConflictError('pay_1');
+      })
+      .mockImplementationOnce(() => ({ ok: true }));
+    app = buildApp(new InMemoryIdempotencyStore(), handler);
+
+    const conflicted = await post(app, { name: 'a' });
+    const retried = await post(app, { name: 'a' });
+
+    expect(conflicted.statusCode).toBe(409);
+    expect(conflicted.json()).toMatchObject({ error: { code: 'payment_modified_concurrently' } });
+    expect(retried.statusCode).toBe(201);
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
   it('stores client errors so they replay consistently', async () => {
     const handler = vi.fn(() => {
       throw Object.assign(new Error('bad'), { statusCode: 400, code: 'bad_thing' });
@@ -142,6 +180,19 @@ describe('idempotency hooks', () => {
     expect(first.statusCode).toBe(400);
     expect(second.statusCode).toBe(400);
     expect(second.headers[IDEMPOTENT_REPLAY_HEADER]).toBe('true');
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it('executes exactly once when many first requests with the same key race', async () => {
+    const handler = vi.fn(() => ({}));
+    const racingApp = buildApp(new SlowClaimStore(new InMemoryIdempotencyStore()), handler);
+    app = racingApp;
+
+    const responses = await Promise.all(Array.from({ length: 10 }, () => post(racingApp, { name: 'a' })));
+
+    const statusCodes = responses.map((response) => response.statusCode);
+    expect(statusCodes.filter((statusCode) => statusCode === 201)).toHaveLength(1);
+    expect(statusCodes.filter((statusCode) => statusCode === 409)).toHaveLength(9);
     expect(handler).toHaveBeenCalledOnce();
   });
 });

@@ -31,14 +31,32 @@ const fromRow = (row: IdempotencyRow): IdempotencyRecord => ({
 });
 
 export class SqliteIdempotencyStore implements IdempotencyStore {
-  private readonly selectOne;
+  private readonly claimRow: (row: IdempotencyRow) => IdempotencyRow | null;
   private readonly upsert;
   private readonly deleteOne;
 
   constructor(db: SqliteDatabase) {
-    this.selectOne = db.prepare<[string, string], IdempotencyRow>(
+    const insertIfAbsent = db.prepare<[IdempotencyRow]>(`
+      INSERT INTO idempotency_keys (
+        merchant_id, idempotency_key, request_fingerprint, response_status_code, response_body, created_at
+      ) VALUES (
+        @merchant_id, @idempotency_key, @request_fingerprint, @response_status_code, @response_body, @created_at
+      )
+      ON CONFLICT (merchant_id, idempotency_key) DO NOTHING
+    `);
+    const selectOne = db.prepare<[string, string], IdempotencyRow>(
       'SELECT * FROM idempotency_keys WHERE merchant_id = ? AND idempotency_key = ?',
     );
+    this.claimRow = db.transaction((row: IdempotencyRow): IdempotencyRow | null => {
+      if (insertIfAbsent.run(row).changes > 0) {
+        return null;
+      }
+      const existing = selectOne.get(row.merchant_id, row.idempotency_key);
+      if (!existing) {
+        throw new Error('Idempotency key conflicted on insert but no row was found in the same transaction');
+      }
+      return existing;
+    });
     this.upsert = db.prepare<[IdempotencyRow]>(`
       INSERT OR REPLACE INTO idempotency_keys (
         merchant_id, idempotency_key, request_fingerprint, response_status_code, response_body, created_at
@@ -51,9 +69,9 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
     );
   }
 
-  find(merchantId: string, key: string): Promise<IdempotencyRecord | null> {
-    const row = this.selectOne.get(merchantId, key);
-    return Promise.resolve(row ? fromRow(row) : null);
+  claim(record: IdempotencyRecord): Promise<IdempotencyRecord | null> {
+    const existing = this.claimRow(toRow(record));
+    return Promise.resolve(existing ? fromRow(existing) : null);
   }
 
   save(record: IdempotencyRecord): Promise<void> {

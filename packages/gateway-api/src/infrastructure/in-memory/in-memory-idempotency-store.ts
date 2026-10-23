@@ -5,8 +5,14 @@ const storageKey = (merchantId: string, key: string): string => JSON.stringify([
 export class InMemoryIdempotencyStore implements IdempotencyStore {
   private readonly records = new Map<string, IdempotencyRecord>();
 
-  find(merchantId: string, key: string): Promise<IdempotencyRecord | null> {
-    return Promise.resolve(this.records.get(storageKey(merchantId, key)) ?? null);
+  claim(record: IdempotencyRecord): Promise<IdempotencyRecord | null> {
+    const id = storageKey(record.merchantId, record.key);
+    const existing = this.records.get(id);
+    if (existing) {
+      return Promise.resolve(existing);
+    }
+    this.records.set(id, record);
+    return Promise.resolve(null);
   }
 
   save(record: IdempotencyRecord): Promise<void> {

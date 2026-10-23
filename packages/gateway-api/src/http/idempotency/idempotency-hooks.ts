@@ -45,11 +45,17 @@ export interface IdempotencyHooks {
 }
 
 /**
+ * Lets a client safely retry: a 409 conflict means the request lost a race and nothing changed,
+ * so like a 5xx it releases the key instead of caching an outcome the retry could never change.
+ */
+const releasesKey = (statusCode: number): boolean => statusCode >= 500 || statusCode === 409;
+
+/**
  * Replays the stored response for a repeated (merchant, Idempotency-Key) pair.
  * Must run after authentication, which sets `request.merchantId`.
  *
- * Deliberately naive: the existence check and the claim are separate store calls, so two
- * concurrent first requests with the same key can both pass the check and both execute.
+ * The key is claimed atomically, so of several concurrent first requests exactly one executes;
+ * the others see it in progress.
  */
 export const createIdempotencyHooks = (store: IdempotencyStore, clock: Clock): IdempotencyHooks => ({
   preHandler: async (request, reply) => {
@@ -61,7 +67,7 @@ export const createIdempotencyHooks = (store: IdempotencyStore, clock: Clock): I
       createdAt: clock.now(),
     };
 
-    const existing = await store.find(context.merchantId, key);
+    const existing = await store.claim({ ...context, response: null });
     if (existing) {
       if (existing.requestFingerprint !== context.requestFingerprint) {
         throw new HttpError(
@@ -80,7 +86,6 @@ export const createIdempotencyHooks = (store: IdempotencyStore, clock: Clock): I
         .send(existing.response.body);
     }
 
-    await store.save({ ...context, response: null });
     request.idempotency = context;
     return undefined;
   },
@@ -90,7 +95,7 @@ export const createIdempotencyHooks = (store: IdempotencyStore, clock: Clock): I
     if (!context) {
       return payload;
     }
-    if (reply.statusCode >= 500) {
+    if (releasesKey(reply.statusCode)) {
       await store.delete(context.merchantId, context.key);
       return payload;
     }

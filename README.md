@@ -57,8 +57,9 @@ All `/v1/payments*` routes require `Authorization: Bearer <api key>`. Mutating r
 | `GET`  | `/health`                  | Liveness check.                                                                                                |
 
 Error status codes: `400` for malformed input (Zod), `401` for auth or signature failures, `404`
-for unknown resources, `409` when a request with the same idempotency key is still in progress,
-and `422` for domain rule violations (bad Luhn, expired card, refund over the limit, invalid
+for unknown resources, `409` when a request with the same idempotency key is still in progress or
+the payment was modified concurrently (`payment_modified_concurrently`, safe to retry with the same
+key), and `422` for domain rule violations (bad Luhn, expired card, refund over the limit, invalid
 transition) or for reusing an idempotency key with a different payload.
 
 ```bash
