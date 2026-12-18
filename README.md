@@ -119,12 +119,6 @@ npm run test:docker   # docker build --target test … && docker run --rm --netw
 
 The default Docker target is a slim runtime image (`docker build -t payflow .`).
 
-## Known limitations
+## License
 
-- Saving a payment and posting to the ledger are not one transaction. Ledger postings use
-  deterministic ids (`capture:<paymentId>`, `refund:<refundId>`), so replaying an operation is
-  safe.
-- Refunds are recorded locally. The simulator has no refund API.
-- If the process crashes between persisting a `processing` payment and calling the acquirer,
-  the payment stays `processing`. A reconciliation job would be needed to resolve it.
-- Idempotency records are never expired.
+[MIT](LICENSE)

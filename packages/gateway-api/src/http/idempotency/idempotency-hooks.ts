@@ -44,13 +44,6 @@ export interface IdempotencyHooks {
   readonly onSend: (request: FastifyRequest, reply: FastifyReply, payload: unknown) => Promise<unknown>;
 }
 
-/**
- * Replays the stored response for a repeated (merchant, Idempotency-Key) pair.
- * Must run after authentication, which sets `request.merchantId`.
- *
- * Deliberately naive: the existence check and the claim are separate store calls, so two
- * concurrent first requests with the same key can both pass the check and both execute.
- */
 export const createIdempotencyHooks = (store: IdempotencyStore, clock: Clock): IdempotencyHooks => ({
   preHandler: async (request, reply) => {
     const key = readKey(request);
